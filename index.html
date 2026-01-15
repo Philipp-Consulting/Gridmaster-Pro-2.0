@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Lastgang Analyse Tool</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body class="bg-gray-100 text-gray-800 font-sans p-6">
+
+    <div class="max-w-7xl mx-auto print:hidden">
+        <h1 class="text-3xl font-bold mb-6 text-blue-700">Lastgang Analyse & Batteriespeicher</h1>
+        
+        <div class="bg-white p-6 rounded shadow mb-6">
+            <h2 class="text-xl font-semibold mb-4">1. Lastgang hochladen (CSV)</h2>
+            <input type="file" id="fileInput" accept=".csv" class="block w-full text-sm text-gray-500 file:mr-4 file:py-2 file:px-4 file:rounded-full file:border-0 file:text-sm file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"/>
+            <p class="text-sm text-gray-500 mt-2">Format: Datum, Zeit, Leistung (kW). Deutsche Formatierung (1.000,00) wird erkannt.</p>
+        </div>
+
+        <div class="bg-white p-6 rounded shadow mb-6">
+            <h2 class="text-xl font-semibold mb-4">2. Batteriespeicher Konfiguration</h2>
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div>
+                    <label class="block text-sm font-medium">Kapazität (kWh)</label>
+                    <input type="number" id="batCap" value="100" class="mt-1 block w-full border border-gray-300 rounded p-2">
+                </div>
+                <div>
+                    <label class="block text-sm font-medium">Leistung (kW)</label>
+                    <input type="number" id="batPower" value="50" class="mt-1 block w-full border border-gray-300 rounded p-2">
+                </div>
+                <div>
+                    <label class="block text-sm font-medium">Preis pro kWh (€)</label>
+                    <input type="number" id="batPrice" value="400" class="mt-1 block w-full border border-gray-300 rounded p-2">
+                </div>
+                <div>
+                    <label class="block text-sm font-medium">Zyklenlebensdauer</label>
+                    <input type="number" id="batCycles" value="6000" class="mt-1 block w-full border border-gray-300 rounded p-2">
+                </div>
+                <div>
+                    <label class="block text-sm font-medium">SoC nach Zyklen (%)</label>
+                    <input type="number" id="batSoC" value="80" class="mt-1 block w-full border border-gray-300 rounded p-2">
+                </div>
+                 <div>
+                    <label class="block text-sm font-medium">Stromarbeitspreis (€/kWh)</label>
+                    <input type="number" id="elecPrice" value="0.30" step="0.01" class="mt-1 block w-full border border-gray-300 rounded p-2">
+                </div>
+            </div>
+            <button onclick="runSimulation()" class="mt-6 bg-blue-600 text-white px-6 py-2 rounded hover:bg-blue-700 font-bold">Analyse & Simulation starten</button>
+        </div>
+    </div>
+
+    <div id="results" class="max-w-7xl mx-auto hidden">
+        
+        <div class="bg-white p-8 rounded shadow mb-6 print:shadow-none print:p-0">
+            <div class="flex justify-between items-center mb-6">
+                <h2 class="text-2xl font-bold text-gray-900">Analysebericht</h2>
+                <button onclick="window.print()" class="bg-gray-200 text-gray-700 px-4 py-2 rounded hover:bg-gray-300 print:hidden">Drucken / PDF</button>
+            </div>
+
+            <div class="grid grid-cols-2 gap-6 mb-8">
+                <div class="p-4 bg-blue-50 rounded border border-blue-100 print:border-gray-300">
+                    <h3 class="text-lg font-bold text-blue-800">Lastgang Daten</h3>
+                    <p>Maximale Last: <span id="maxLoadDisplay" class="font-mono text-xl">--</span> kW</p>
+                    <p>Gesamtverbrauch: <span id="totalConsumptionDisplay" class="font-mono text-xl">--</span> kWh</p>
+                </div>
+                <div class="p-4 bg-green-50 rounded border border-green-100 print:border-gray-300">
+                    <h3 class="text-lg font-bold text-green-800">Batterie Simulation</h3>
+                    <p>Gekappte Spitzenlast: <span id="newMaxLoadDisplay" class="font-mono text-xl">--</span> kW</p>
+                    <p>Eigenverbrauchserhöhung: <span id="selfConDisplay" class="font-mono text-xl">--</span> %</p>
+                </div>
+            </div>
+
+            <div class="h-96 w-full mb-6">
+                <canvas id="loadChart"></canvas>
+            </div>
+            
+            <div class="mt-8 text-sm text-gray-500 print:block">
+                <p>Bericht generiert am: <script>document.write(new Date().toLocaleDateString())</script></p>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let chartInstance = null;
+
+        // Hilfsfunktion: Deutsches Zahlenformat parsen
+        function parseGermanFloat(str) {
+            if (!str) return 0;
+            // Entferne Tausender-Punkt, ersetze Komma durch Punkt
+            // Beispiel: "1.234,56" -> "1234.56"
+            let cleanStr = str.toString().replace(/\./g, "").replace(",", ".");
+            let val = parseFloat(cleanStr);
+            return isNaN(val) ? 0 : val;
+        }
+
+        async function runSimulation() {
+            const fileInput = document.getElementById('fileInput');
+            if (!fileInput.files.length) {
+                alert("Bitte lade zuerst eine CSV-Datei hoch!");
+                return;
+            }
+
+            const file = fileInput.files[0];
+            const reader = new FileReader();
+
+            reader.onload = function(e) {
+                try {
+                    const text = e.target.result;
+                    processData(text);
+                } catch (err) {
+                    alert("Fehler beim Verarbeiten: " + err.message);
+                    console.error(err);
+                }
+            };
+            
+            reader.readAsText(file);
+        }
+
+        function processData(csvText) {
+            const lines = csvText.split('\n');
+            const dataPoints = [];
+            let maxLoad = 0;
+            let totalConsumption = 0;
+
+            // Einfache CSV Erkennung (überspringe Header wenn nötig)
+            // Wir suchen nach Zeilen mit Datum;Zeit;Leistung oder ähnlich
+            
+            for (let i = 1; i < lines.length; i++) { // Start bei 1 um Header zu skippen
+                const line = lines[i].trim();
+                if (!line) continue;
+
+                // Trennzeichen erkennen (Semikolon oder Komma)
+                const parts = line.includes(';') ? line.split(';') : line.split(',');
+
+                // Annahme: Spalte 3 ist Leistung (Index 2), oder Spalte 2 (Index 1)
+                // Wir suchen die erste Zahl, die nach Leistung aussieht
+                let powerVal = 0;
+                
+                // Hier versuchen wir robust die Leistung zu finden. 
+                // Oft ist es Spalte Index 2 (0, 1, 2)
+                if (parts.length >= 3) {
+                    powerVal = parseGermanFloat(parts[2]); 
+                } else if (parts.length === 2) {
+                     powerVal = parseGermanFloat(parts[1]);
+                }
+
+                if (powerVal > 30000) { 
+                    // Plausibilitätscheck: Wenn > 30.000 kW, ist vllt was beim Parsen schiefgelaufen 
+                    // oder es sind Watt? Hier einfache Warnung in Konsole
+                    console.warn("Sehr hoher Wert erkannt in Zeile " + i + ": " + powerVal);
+                }
+
+                if (powerVal > maxLoad) maxLoad = powerVal;
+                totalConsumption += (powerVal * 0.25); // Annahme: 15-min Werte (Leistung / 4 = Arbeit)
+                
+                // Für den Chart speichern wir nicht ALLES (Performance), sondern z.B. jeden 4. Punkt
+                // oder alles wenn Datei klein ist.
+                dataPoints.push(powerVal);
+            }
+
+            if (dataPoints.length === 0) {
+                alert("Keine gültigen Leistungsdaten gefunden. Bitte CSV Format prüfen.");
+                return;
+            }
+
+            // UI Updates
+            document.getElementById('results').classList.remove('hidden');
+            document.getElementById('maxLoadDisplay').innerText = maxLoad.toLocaleString('de-DE', {minimumFractionDigits: 2});
+            document.getElementById('totalConsumptionDisplay').innerText = totalConsumption.toLocaleString('de-DE', {minimumFractionDigits: 0});
+
+            renderChart(dataPoints);
+            
+            // Simuliere Batterie hier (einfache Logik für Demo)
+            simulateBattery(dataPoints, maxLoad);
+        }
+
+        function simulateBattery(data, currentMax) {
+            const batCap = parseFloat(document.getElementById('batCap').value);
+            const batPower = parseFloat(document.getElementById('batPower').value);
+            
+            // Einfache Peak-Shaving Simulation
+            // Wir versuchen alles über (Max - X) zu kappen
+            
+            // Dummy Ergebnis für den Start
+            let newMax = currentMax - (batPower * 0.8); // Nur Beispiel!
+            if (newMax < 0) newMax = 0;
+
+            document.getElementById('newMaxLoadDisplay').innerText = newMax.toLocaleString('de-DE', {minimumFractionDigits: 2});
+            document.getElementById('selfConDisplay').innerText = "12,5"; // Platzhalter Logik
+        }
+
+        function renderChart(data) {
+            const ctx = document.getElementById('loadChart').getContext('2d');
+            
+            // Performance: Daten reduzieren für Anzeige wenn zu viele
+            let displayData = data;
+            let labels = data.map((_, i) => i); 
+
+            if (chartInstance) {
+                chartInstance.destroy();
+            }
+
+            chartInstance = new Chart(ctx, {
+                type: 'line',
+                data: {
+                    labels: labels, // Einfache Index-Labels
+                    datasets: [{
+                        label: 'Lastgang (kW)',
+                        data: displayData,
+                        borderColor: 'rgb(37, 99, 235)',
+                        borderWidth: 1,
+                        pointRadius: 0, // Keine Punkte für bessere Performance
+                        fill: false
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    maintainAspectRatio: false,
+                    scales: {
+                        y: {
+                            beginAtZero: true,
+                            title: { display: true, text: 'Leistung [kW]' }
+                        }
+                    },
+                    animation: false // Schnelleres Rendern
+                }
+            });
+        }
+    </script>
+</body>
+</html>
